@@ -67,6 +67,23 @@ safe-outputs:
   add-labels:
     max: 10
     target: "*"
+    # Bicep: other automation owns most labels here (Class:, Needs: Triage,
+    # Type: AVM, owner and orphan status). A trial run added
+    # "Needs: Module Owner" to an owned module despite the prompt, so the
+    # handler enforces the labels triage may add. Keep in sync with Step 3.
+    allowed:
+    - "Type: Bug :bug:"
+    - "Type: Feature Request :heavy_plus_sign:"
+    - "Type: Security Bug :lock:"
+    - "Type: Question/Feedback :raising_hand:"
+    - "Type: Documentation :page_facing_up:"
+    - "Type: Duplicate :palms_up_together:"
+    - "Type: CI :rocket:"
+    - "Needs: Author Feedback :ear:"
+    - "Needs: External Changes :hammer_and_pick:"
+    - "Status: In PR :point_right:"
+    - "Status: Awaiting Release To Be Cut :scissors:"
+    - "Status: Fixed :white_check_mark:"
     # Opt out of issue-intent metadata (ADR-46207 flipped this default to on).
     # When enabled, labels are sent via the GraphQL `update_issue_suggestions`
     # path, where GitHub records anything below HIGH confidence as a suggestion
@@ -1365,8 +1382,13 @@ steps:
           | unique;
         def overlap($left; $right):
           [$left[] as $token | select(($right | index($token)) != null) | $token] | unique | sort;
-        (($issue_data[0].title // "") | tokens) as $issue_title_tokens
-        | (($issue_data[0].body // "") | template_text | tokens) as $issue_body_tokens
+        # Bicep: words from the module path (e.g. "cache", "redi", "enterprise")
+        # appear in every same-module issue, including bare failure reports
+        # titled with the module name. same_module already rewards that match,
+        # so the path words are dropped from the word-overlap score.
+        ($module_query | tokens) as $mod_tokens
+        | ((($issue_data[0].title // "") | tokens) - $mod_tokens) as $issue_title_tokens
+        | ((($issue_data[0].body // "") | template_text | tokens) - $mod_tokens) as $issue_body_tokens
         | (
             $results[0]
             | group_by(.number)
@@ -1981,6 +2003,16 @@ The `name` values below are illustrative. Match on the *concept*, then emit the 
 | The issue needs a reproduction, module version, or error details from the reporter before triage can proceed | the "Needs: Author Feedback" label |
 | The behavior comes from the Azure resource provider, ARM, or Bicep itself, so no module change can fix it | the "Needs: External Changes" label |
 
+### Labels you may add
+
+The `add-labels` handler accepts only these 12 labels and rejects anything else:
+
+- `Type: Bug :bug:`, `Type: Feature Request :heavy_plus_sign:`, `Type: Security Bug :lock:`, `Type: Question/Feedback :raising_hand:`, `Type: Documentation :page_facing_up:`, `Type: Duplicate :palms_up_together:`, `Type: CI :rocket:`
+- `Needs: Author Feedback :ear:`, `Needs: External Changes :hammer_and_pick:`
+- `Status: In PR :point_right:`, `Status: Awaiting Release To Be Cut :scissors:`, `Status: Fixed :white_check_mark:`
+
+Never request any other label. If you think one applies, such as `Needs: Module Owner`, say so in the comment for a maintainer instead.
+
 ### Labels other automation already manages
 
 Several labels in this repository are set by other automation. Do not add them, and never remove them:
@@ -2298,7 +2330,7 @@ The bullet points should include:
 
 Keep the comment concise and factual. Do not speculate or add unnecessary detail.
 
-**The comment must match what you emit.** Every action the comment states as done (type set, labels added, issue closed, PR linked) must have a matching safe output call in this run. Before emitting, compare the comment against your list of calls. If a call is missing, add the call; if you decided not to act, rewrite the sentence so it does not claim the action.
+**The comment must match what you emit, in both directions.** Every action the comment states as done (type set, labels added, issue closed, PR linked) must have a matching safe output call in this run. Every label in your `add-labels` call must also appear in the **Labels applied** bullet with its reason. Before emitting, compare the comment against your list of calls. If a call is missing, add the call; if you decided not to act, rewrite the sentence so it does not claim the action.
 
 **Length.** The visible part of the comment — everything above the accordion — should read in well under a minute. Aim for roughly 1,500 characters and treat 2,500 as the ceiling; past that, the finding is being buried rather than explained. The accordion is exempt, which is exactly why the exhaustive lists live there. To stay inside it:
 
