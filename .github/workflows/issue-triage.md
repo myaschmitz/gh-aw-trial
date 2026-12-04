@@ -147,6 +147,23 @@ steps:
       echo "UNKNOWN" > "${TYPE_FILE}"
     fi
     rm -f "${RAW}"
+# Bicep addition: a manual rerun, or a fix PR merging while the run is queued,
+# can leave the issue already closed when the agent starts. The agent then
+# must not report a closure it never performed.
+- name: Fetch current issue state
+  env:
+    GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+    GH_AW_GITHUB_REPOSITORY: Azure/bicep-registry-modules
+    ISSUE_NUMBER: ${{ github.event.inputs.issue_number || github.event.issue.number }}
+  run: |
+    set -o pipefail
+    STATE_FILE=/tmp/gh-aw/agent/issue-state.json
+    if ! gh api "repos/${GH_AW_GITHUB_REPOSITORY}/issues/${ISSUE_NUMBER}" \
+      --jq '{loaded:true, state:(.state // "unknown"), state_reason:.state_reason, closed_at:.closed_at, closed_by:(.closed_by.login // null)}' \
+      > "${STATE_FILE}"; then
+      echo '{"loaded":false,"state":"unknown","state_reason":null,"closed_at":null,"closed_by":null}' > "${STATE_FILE}"
+    fi
+    cat "${STATE_FILE}"
 - name: Fetch issue close and reopen history
   env:
     GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
@@ -1195,6 +1212,14 @@ steps:
       if [ -z "${QUERY_TERMS}" ]; then
         continue
       fi
+      # Bicep: generic title words ("deployment", "managed", "optional") match
+      # dozens of unrelated issues across 500+ modules. When the module is
+      # known, title-pair queries search only that module's issues. The
+      # remedy-worded queries stay repository-wide so a feature request filed
+      # under another module or without a path is still found.
+      if [ -n "${MODULE_QUERY}" ] && ! printf '%s' "${QUERY_TERMS}" | grep -Eq ' (allow|support|custom)$'; then
+        QUERY_TERMS="${MODULE_QUERY} ${QUERY_TERMS}"
+      fi
       QUERY_COUNT=$((QUERY_COUNT + 1))
       RESPONSE="${WORK_DIR}/search-${QUERY_COUNT}.json"
       if gh api -X GET search/issues \
@@ -1450,6 +1475,11 @@ steps:
                   "  - `" + (.query // "") + "` → "
                   + (
                       if (((.numbers // []) | length) == 0) then "no results"
+                      # Bicep: a busy module can return 100+ issues for its
+                      # path query. Show the newest 15; the index keeps all.
+                      elif (((.numbers // []) | length) > 15) then
+                        ((.numbers | sort | reverse | .[0:15]) | map("`#" + (. | tostring) + "`") | join(", "))
+                        + ", and \((.numbers | length) - 15) older (all listed in `issue-candidate-index.json`)"
                       else ((.numbers // []) | map("`#" + (. | tostring) + "`") | join(", "))
                       end
                     )
@@ -1810,6 +1840,19 @@ Do not activate this override merely because the issue is currently in the `reop
 
 If the history file is missing, unreadable, or has `loaded: false`, do not perform any automated closure in this run because you cannot safely rule out a prior human reopen. Continue the analysis and state in the triage comment that closure was skipped because issue state history could not be verified.
 
+### Issue Already Closed
+
+Read `/tmp/gh-aw/agent/issue-state.json` before deciding anything. It records the issue's state when this run started: `state`, `state_reason`, `closed_at`, and `closed_by`.
+
+If `state` is `closed`, the issue was closed before you started, usually by a merged fix PR or a maintainer. A manual rerun can also target a closed issue.
+
+- **Never emit `close-issue`.** The issue is already closed, so there is nothing to close.
+- Complete the full analysis anyway. Set the issue type, add labels, and post the triage comment as usual.
+- In the comment, report the existing closure as a fact, not as your action. For example: "**Closure:** Already closed by `@login` on 2026-12-04 as completed; no closure action taken." Do not @mention the login.
+- If your evidence disagrees with the closure, say so. Examples are an unreleased fix, or a fix that does not cover the reported behavior. Leave reopening to a human.
+
+If `loaded` is `false`, treat the state as unknown and do not emit `close-issue` in this run.
+
 ### Prior Triage Comments Are Not Evidence
 
 Earlier triage comments on this issue — including ones you wrote in previous runs — record what was true **when they were written**, not what is true now. A fix may have merged since.
@@ -1911,7 +1954,7 @@ The repository's **labels** are a richer taxonomy than the issue types, and they
 
 Choose the single best fit from the issue's primary intent. Do not create or use any other issue type.
 
-**Always emit `set-issue-type` with your chosen type.** There is no "already correct, skip it" case to judge: applying the type an issue already has is a harmless no-op, and re-applying it costs nothing. Emitting unconditionally is what makes this reliable.
+**Always emit `set-issue-type` with your chosen type.** There is no "already correct, skip it" case to judge: applying the type an issue already has is a harmless no-op, and re-applying it costs nothing. Emitting unconditionally is what makes this reliable. **This holds when `issue-type.txt` already matches your choice, and when the issue is already closed.** A trial run skipped the call because the type already read `Bug`, then reported "Set to `Bug`" in its comment. That comment described an action the run never took.
 
 Do not decide this from the `Type: …` **labels** or from the **`### Issue Type?`** field in the issue body. Neither is the native issue type — the labels are a separate system, and the body field is free text the reporter chose. An issue can carry `Type: Bug :bug:` and a body saying `Bug` while its native type is unset, which is the normal state of any issue triaged before issue types existed.
 
@@ -2124,7 +2167,7 @@ The file deliberately exposes no raw commit-SHA list. You may inspect commits wh
 
 In the triage comment, cite the fixing PR, its computed status and reason, and `release_tag` when released. Do not claim that this is the first containing release; the pre-step proves a containing release, not the earliest one.
 
-Close the issue as `completed` only when the fix is **confirmed**, the Human Reopen Override is not active, the **Incomplete or Failed Evidence Load or Screening** veto is not active, **and the fix is released** by the test above.
+Close the issue as `completed` only when the issue is still open per `issue-state.json`, the fix is **confirmed**, the Human Reopen Override is not active, the **Incomplete or Failed Evidence Load or Screening** veto is not active, **and the fix is released** by the test above.
 
 When the fix is confirmed and its computed status is **`awaiting_release`**, do all of this and nothing more:
 
@@ -2245,7 +2288,7 @@ The bullet points should include:
 - **PR linked:** If you appended `Fixes #<issue-number>` to a confirmed-fix PR, identify the PR and state that it is now linked. Do not claim an ambiguous candidate was linked.
 - **Related or partial PRs:** Always report any PR you classified as **likely related fix** or **related-only** in Step 4, with a link and a one-line reason, even though you deliberately did not link or close against it. Do not omit these just because no write action was taken on them — surfacing them is the point, so a maintainer can judge candidates you intentionally left out of the automated decision. Every candidate named as lexically plausible in the rendered screening-status line must appear here unless you reported it as a confirmed fix; if you judged one irrelevant, say so and why, rather than leaving it unmentioned.
 - **PR-evidence and screening status:** This line is rendered for you, and it belongs **inside the collapsed accordion**, not in the visible bullets — it is machine evidence for auditing a run, not a finding a maintainer needs to read. Handling rules are under the accordion bullet below.
-- **Closure:** Required on any run that emits `close-issue`, with no exception. One line: that you are closing, and the evidence — the release that carries the fix, or the canonical issue for a duplicate. The reopen invitation does **not** go here; for a fix-confirmed closure it belongs in the `close-issue` body, and for a duplicate it is the `> **Note:**` blockquote below. Worked examples for both are in Step 6.
+- **Closure:** Required on any run that emits `close-issue`, with no exception. One line: that you are closing, and the evidence — the release that carries the fix, or the canonical issue for a duplicate. The reopen invitation does **not** go here; for a fix-confirmed closure it belongs in the `close-issue` body, and for a duplicate it is the `> **Note:**` blockquote below. Worked examples for both are in Step 6. When `issue-state.json` shows the issue was already closed, this bullet instead reports the existing closure as described in Step 1 — **Issue Already Closed**. Never write "Closing" on a run that does not emit `close-issue`.
 - **Awaiting release:** Only when the fixing PR's computed status is `awaiting_release`, name that PR, state that it is on the default branch, name `latest_tag`, and explain that the issue stays open until a published module version carries the fix.
 - **Release unknown:** When release membership cannot be verified, name the PR and computed reason, or explain that its entry is missing. Leave the issue open without calling it fixed or awaiting release.
 - **Human reopen override:** If this workflow previously closed the issue and a person later reopened it, state that the issue will remain open for human review even if the agent found a duplicate or an existing fix.
@@ -2254,6 +2297,8 @@ The bullet points should include:
   Paste all three rendered files **verbatim**, exactly as written, including every count and candidate number. Do not re-derive any figure, do not shorten or omit a candidate list, and do not replace a list with a summary such as "none this run" — the rendered lines are already correct, and any difference between those files and your comment is a defect. If, and only if, you fully inspected candidates beyond the ones the screening line names, append one sentence naming those extra numbers. If the screening line reports that the index did not load, that is a failed evidence load: say so in the **visible** bullets, stating that confirmed-fix closure and PR linking were skipped (see Step 4 — Incomplete or Failed Evidence Load or Screening) while noting duplicate-closure decisions were unaffected. Never report truncation based on display length.
 
 Keep the comment concise and factual. Do not speculate or add unnecessary detail.
+
+**The comment must match what you emit.** Every action the comment states as done (type set, labels added, issue closed, PR linked) must have a matching safe output call in this run. Before emitting, compare the comment against your list of calls. If a call is missing, add the call; if you decided not to act, rewrite the sentence so it does not claim the action.
 
 **Length.** The visible part of the comment — everything above the accordion — should read in well under a minute. Aim for roughly 1,500 characters and treat 2,500 as the ceiling; past that, the finding is being buried rather than explained. The accordion is exempt, which is exactly why the exhaustive lists live there. To stay inside it:
 
@@ -2414,7 +2459,8 @@ Every issue safe output carries it, in every combination — never only the firs
 - If you **close the issue** because it is conclusively fixed: Use `add-comment` for the triage summary **first**, then use `close-issue` with `state_reason: completed` and a body naming the fixing PR. Do not set `duplicate_of` on this path.
 - If the **Human Reopen Override** is active: Never use `close-issue`, regardless of duplicate or fix confidence. Continue with any non-closing outputs and explain the veto in the triage comment.
 - If you find an unlinked **confirmed-fix PR**: Use `update-pull-request` with `pull_request_number`, `operation: append`, and a body of exactly `Fixes #<issue-number>`. Do not update likely or merely related candidates.
-- Use `set-issue-type` with `issue_number` and exactly one of `Bug`, `Feature`, or `Task` on **every** run. Emit it unconditionally — never skip it on the grounds that the type looks already correct. Those three strings are the entire allowed list; a usage question is `Task`, not `Question`.
+- Use `set-issue-type` with `issue_number` and exactly one of `Bug`, `Feature`, or `Task` on **every** run. Emit it unconditionally — never skip it on the grounds that the type looks already correct, and never skip it because the issue is closed. Those three strings are the entire allowed list; a usage question is `Task`, not `Question`. A run without exactly one `set_issue_type` call is incomplete.
+- If `issue-state.json` shows the issue is **already closed**, or could not be loaded: never use `close-issue`. Report the existing state in the comment as described in Step 1.
 - If you find a **possible duplicate** but are **not highly confident** it is the same root cause: do **NOT** use `close-issue`. Use `add-comment` to flag `Possible duplicate of #N` (with the link) and leave the issue open; apply labels with `add-labels` as usual (but not "Type: Duplicate"). Reserve `close-issue` for confirmed duplicates only.
 - If you **add labels AND post a comment** (most common case): Call **both** `add-labels` (to apply labels to the issue) AND `add-comment` (for the triage summary), and put `item_number` on **both** — the observed failure mode is a run that attaches the number to the comment and omits it from the labels, which loses the labels while the comment still publishes. ⚠️ Listing label names inside the comment body does NOT apply them — you MUST call `add-labels` as a separate action.
 - If you **only post a comment** (no labels to add, no close): Use `add-comment` alone. Do not also emit `add-labels` with an empty list to signal "nothing to add" — omit the call entirely. The unconditional rule above applies to `set-issue-type` only.
