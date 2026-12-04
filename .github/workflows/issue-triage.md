@@ -2048,6 +2048,7 @@ In this repository, every push to `main` that changes `avm/**` runs the release 
 - **`add-labels` is atomic: if any one name in the batch does not exist, the entire batch is discarded** and the issue receives no labels at all. Verify every name against `repo-labels.json` before emitting.
 - **`add-labels` requires at least one label. Never emit it with an empty list** — `{"type": "add_labels", "labels": []}` is rejected with "No labels provided" and fails the run. When the issue already carries every label it needs, the correct action is to not call `add-labels` at all and to say so in one line in the triage comment. This is the opposite of `set-issue-type`, which you emit on every run: re-applying a type is a harmless no-op, whereas an empty label batch is an error.
 - Never remove labels that already exist on the issue.
+- Never request a label the issue already carries. Re-adding it changes nothing, and the call then contradicts a comment that says no labels were added.
 - **In your triage comment, only list and justify the labels you are *adding* in this run. Do not mention, list, or re-justify labels that were already present on the issue** — the maintainer can already see those, so repeating them is noise.
 - Only add labels that already exist in the repository's label set.
 - Do not invent new labels.
@@ -2293,30 +2294,31 @@ If the issue has already been triaged, do not skip analysis. Publish the current
 The bullet points should include:
 
 - **Module:** Only when it changes what a reader should do. Examples: the content concerns a different module than the **Module Name** field (name both, and say a maintainer should re-route it), the reported version is older than `published.latest_version`, or the fix must also reach a pattern module through a pin bump. Otherwise omit this bullet; the rendered module-scope line in the accordion already records the module.
-- **Duplicate check result:** Report only the candidates that carry a verdict a maintainer would act on — the confirmed duplicate, any possible duplicate, and anything genuinely related — with links and a few words of reason. If closing as duplicate, state this clearly with the link. Every remaining `.must_compare` number still has to be accounted for, but as a single "not related" line inside the collapsed accordion, not here. If nothing came back related, this bullet is one sentence.
+- **Duplicate check result:** Report only the candidates that carry a verdict a maintainer would act on — the confirmed duplicate, any possible duplicate, and anything genuinely related — with links and a few words of reason. If closing as duplicate, state this clearly with the link. Every remaining `.must_compare` number still has to be accounted for, but as a single "not related" line inside the collapsed accordion, not here. If nothing came back related, this bullet is one sentence. Otherwise, lead with the verdict and give each candidate its own sub-bullet (see **Readability** below).
 - **Issue type:** Name the type you set, in one short line — you set one on every run, so this is never "no change needed". Mention a previous value only if `/tmp/gh-aw/agent/issue-type.txt` literally contains it; a run that reported "already set to `Bug`" while that file read `NONE` is the defect this wording exists to prevent.
 - **Labels applied:** List only the labels you **added** in this run, with a brief justification for each (e.g., "Applied `Type: Bug :bug:` — issue reports a failed deployment"). **Do NOT list or re-justify labels that were already on the issue.** If you added no new labels, say so in a single short line (do not enumerate the existing labels).
 - **No labels applied:** If no labels could be confidently determined, state this.
 - **Labels skipped:** If label definitions could not be loaded, state "Labels could not be applied due to a data loading error."
 - **Suggested fix:** If you identified a likely root cause or potential fix from investigating the source code, include it with specific file/line references, such as `avm/res/contoso/widget/main.bicep:212`. If the issue is a question or consideration rather than a bug, note that. If you could not determine a fix, state that further investigation is needed.
 
-  Put any parameter value, Bicep snippet, or command a reader might copy in a fenced code block with a language tag, never inline in the prose. Keep the surrounding explanation to a sentence before and, if needed, a sentence after:
+  Put any parameter value, Bicep snippet, expression, or command a reader might copy in a fenced code block with a language tag, never inline in the prose. When you point at a defect in existing code, quote the current line in one block and the proposed line in a second block. Keep the surrounding explanation to a sentence before each block:
 
   ````
-  As a workaround, set the network interface name explicitly on the private endpoint:
+  - **Suggested fix:** `main.bicep:617` ignores an explicit `caching` value whenever the disk is attached by resource ID.
 
-  ```bicep
-  privateEndpoints: [
-    {
-      subnetResourceId: subnetResourceId
-      customNetworkInterfaceName: 'pe-kv-nic'
-    }
-  ]
-  ```
+    Current:
 
-  The longer-term fix is to stop overwriting `customNetworkInterfaceName` in `main.bicep`.
+    ```bicep
+    caching: !empty(dataDisk.managedDisk.?resourceId) ? 'None' : dataDisk.?caching ?? 'ReadOnly'
+    ```
+
+    Proposed, so an explicit value wins:
+
+    ```bicep
+    caching: dataDisk.?caching ?? (!empty(dataDisk.managedDisk.?resourceId) ? 'None' : 'ReadOnly')
+    ```
   ````
-- **Already fixed:** If a published module version or merged PR already addresses this issue, tell the user which version or PR contains the fix and recommend they upgrade. If nothing does, this bullet is one short sentence saying so. Do not list, count, or characterise the PRs you inspected to reach that conclusion — the rendered screening line in the accordion already records exactly which ones were mandatory, so restating them here is duplicate evidence, not reassurance.
+- **Already fixed:** If a published module version or merged PR already addresses this issue, tell the user which version or PR contains the fix and recommend they upgrade. If nothing does, this bullet is one short sentence saying so. Do not list, count, or characterise the PRs you inspected to reach that conclusion — the rendered screening line in the accordion already records exactly which ones were mandatory, so restating them here is duplicate evidence, not reassurance. When a fix exists, lead with the verdict and the version to use, then give the PR, what it changed, and the release evidence as separate sub-bullets.
 - **PR linked:** If you appended `Fixes #<issue-number>` to a confirmed-fix PR, identify the PR and state that it is now linked. Do not claim an ambiguous candidate was linked.
 - **Related or partial PRs:** Always report any PR you classified as **likely related fix** or **related-only** in Step 4, with a link and a one-line reason, even though you deliberately did not link or close against it. Do not omit these just because no write action was taken on them — surfacing them is the point, so a maintainer can judge candidates you intentionally left out of the automated decision. Every candidate named as lexically plausible in the rendered screening-status line must appear here unless you reported it as a confirmed fix; if you judged one irrelevant, say so and why, rather than leaving it unmentioned.
 - **PR-evidence and screening status:** This line is rendered for you, and it belongs **inside the collapsed accordion**, not in the visible bullets — it is machine evidence for auditing a run, not a finding a maintainer needs to read. Handling rules are under the accordion bullet below.
@@ -2340,6 +2342,15 @@ Keep the comment concise and factual. Do not speculate or add unnecessary detail
 - Do not narrate your own process ("I checked all N candidates", "searches were run"). The accordion is the record of process.
 - Write bare `#123` only when you intend GitHub to expand it into that item's title. For any list of more than two or three numbers, use `` `#123` `` so the list stays a list instead of rendering as a paragraph of titles.
 
+**Readability.** Maintainers skim these comments. A bullet that mixes prose with several inline code spans reads as one dense block, so structure every visible bullet like this:
+
+- **Lead line first.** Each top-level bullet opens with one short sentence that states the verdict, under 25 words. Put supporting detail in nested sub-bullets, one fact per sub-bullet.
+- **Code goes in fenced blocks.** Any Bicep expression, property path with more than one segment, multi-token value, error message, or command goes in a fenced block with a language tag (`bicep`, `json`, `text`, `bash`), on its own lines and indented under its bullet. Never place it inline in a sentence.
+- **Inline code is for single names only.** Use backticks inline only for one file path, parameter, property, label, version, or release field. Keep it to at most two inline code spans per sentence; if you need more, split the sentence or move the values into a sub-bullet list.
+- **One candidate per sub-bullet.** In the duplicate and related-PR bullets, give each issue or PR its own sub-bullet: the number, the verdict, and a few words of reason.
+- **Release evidence as fields.** Report computed release results as a short sub-bullet list, not a sentence. For example: status `released`, tag `avm/res/contoso/widget/0.15.1`.
+- **Blank lines around blocks.** Leave a blank line before and after every fenced block and keep it indented to the bullet it belongs to, or GitHub will break the list.
+
 ### Duplicate Closure Flow
 
 When you are **highly confident** an issue is a confirmed duplicate of another (the **same underlying problem / root cause** — see Step 2's *Confirmed duplicate* tier) and the Human Reopen Override is not active, follow this exact sequence:
@@ -2362,29 +2373,44 @@ When you are **highly confident** an issue is a confirmed duplicate of another (
 
 ### Example Comment (not a duplicate)
 
-```
+````
 ## 🤖 GitHub Agentic Workflow Automated Triage 🤖
 
 > ⚠️ _This triage was generated automatically by an AI agent and may be incomplete or inaccurate._
 
-- **Duplicate check:** No exact duplicates found. Similar issue: #1234 (the same `privateEndpoints` symptom, but in a different module's `main.bicep`).
+- **Duplicate check:** No duplicates found. One related issue:
+  - #1234 — same symptom, but in a different module's `main.bicep`.
 - **Labels applied:**
   - `Needs: Author Feedback :ear:` — the issue does not include the module version or deployment error needed to reproduce it
-- **Suggested fix:** `avm/res/contoso/widget/main.bicep:212` builds the private endpoint name without using `customNetworkInterfaceName`, which matches the reported behavior. Confirming needs the module version and the full deployment error.
+- **Suggested fix:** `main.bicep:212` builds the private endpoint's network interface name without reading `customNetworkInterfaceName`.
+
+  Current:
+
+  ```bicep
+  name: '${last(split(privateEndpoint.subnetResourceId, '/'))}-nic'
+  ```
+
+  Proposed:
+
+  ```bicep
+  name: privateEndpoint.?customNetworkInterfaceName ?? '${last(split(privateEndpoint.subnetResourceId, '/'))}-nic'
+  ```
+
+  Confirming needs the module version and the full deployment error.
 
 <details>
 <summary><b>🔎 What this triage looked at</b></summary>
 
 - **Module scope:** `avm/res/contoso/widget`, from the Module Name field. `version.json`: 0.15; latest published: 0.15.0; reported: not given; 3 child module(s), 5 E2E scenario(s), 12 pinned reference(s) from other modules.
 - Prefetched duplicate searches (from `issue-candidate-index.json`):
-  - `endpoint private` → `#1234`, `#2345`
+  - `"avm/res/contoso/widget" endpoint private` → `#1234`, `#2345`
   - `"avm/res/contoso/widget"` → `#1101`, `#1456`, `#2345`
 - Candidates requiring explicit comparison: #1234, #2345
 - Reviewed source: `avm/res/contoso/widget/main.bicep`, `avm/res/contoso/widget/tests/e2e/max/main.test.bicep`
 - Checked `CHANGELOG.md` for a prior fix
 
 </details>
-```
+````
 
 ### Example Comment (possible duplicate — left open)
 
@@ -2393,7 +2419,9 @@ When you are **highly confident** an issue is a confirmed duplicate of another (
 
 > ⚠️ _This triage was generated automatically by an AI agent and may be incomplete or inaccurate._
 
-- **Possible duplicate of #4321** — this appears to describe the same underlying problem, but it also raises a separate question about the expected behavior, so I have left it open for a maintainer to confirm rather than closing it. Also compared #4102 — related, but it concerns subnet delegation rather than address-prefix validation, so it is a different root cause.
+- **Possible duplicate of #4321.** Left open for a maintainer to confirm.
+  - #4321 — same address-prefix validation failure, but this issue also asks whether the behavior is intended.
+  - #4102 — related only: it concerns subnet delegation, a different root cause.
 - **Labels applied:**
   - `Type: Question/Feedback :raising_hand:` — the issue also asks whether the current behavior is intended
 
@@ -2402,8 +2430,8 @@ When you are **highly confident** an issue is a confirmed duplicate of another (
 
 - **Module scope:** `avm/res/contoso/widget`, from the Module Name field. `version.json`: 0.7; latest published: 0.7.2; reported: 0.7.2; 2 child module(s), 4 E2E scenario(s), 30 pinned reference(s) from other modules.
 - Prefetched duplicate searches (from `issue-candidate-index.json`):
-  - `prefix subnet` → `#4321`
-  - `address prefix` → `#4321`, `#4102`
+  - `"avm/res/contoso/widget" prefix subnet` → `#4321`
+  - `"avm/res/contoso/widget" address prefix` → `#4321`, `#4102`
   - `"avm/res/contoso/widget"` → `#4102`, `#4321`
 - Candidates requiring explicit comparison: #4321, #4102
 - Opened and compared #4321 to assess whether it is the same root cause
@@ -2413,12 +2441,20 @@ When you are **highly confident** an issue is a confirmed duplicate of another (
 
 ### Example Comment (closing as duplicate)
 
-```
+````
 ## 🤖 GitHub Agentic Workflow Automated Triage 🤖
 
 > ⚠️ _This triage was generated automatically by an AI agent and may be incomplete or inaccurate._
 
-- **Duplicate:** Closing as duplicate of #5678 — both issues report the same deployment failure in this module's `main.bicep`, with the same error message. Also compared #5012 — same error text, but it was raised against a pattern module that pins an older version, so it is not related.
+- **Duplicate:** Closing as a duplicate of #5678. Both report the same deployment error from the same line.
+  - #5678 — same error, same cause, filed earlier and still open.
+  - #5012 — not related: same error text, but against a pattern module that pins an older version.
+
+  The error both issues report:
+
+  ```text
+  InvalidTemplate: The template property 'zones' is not allowed when 'availabilitySetResourceId' is set.
+  ```
 - **Labels applied:**
   - `Type: Duplicate :palms_up_together:` — the issue is being closed as a duplicate
 
@@ -2429,28 +2465,37 @@ When you are **highly confident** an issue is a confirmed duplicate of another (
 
 - **Module scope:** `avm/res/contoso/widget`, from the Module Name field. `version.json`: 0.31; latest published: 0.31.0; reported: 0.30.0; 9 child module(s), 12 E2E scenario(s), 40 pinned reference(s) from other modules.
 - Prefetched duplicate searches (from `issue-candidate-index.json`):
-  - `deployment failure` → `#5678`, `#5012`
+  - `"avm/res/contoso/widget" deployment failure` → `#5678`, `#5012`
   - `"avm/res/contoso/widget"` → `#5678`
 - Candidates requiring explicit comparison: #5678, #5012
 - Compared against #5678 (same error and context); confirmed #5678 is the oldest matching issue
 
 </details>
-```
+````
 
 **Example — closing an issue a released fix already resolved.** This is the shape that was missing, and closures without it were omitting the `Closure:` bullet roughly one run in four. Both calls are shown, because the reopen invitation lives in the `close-issue` body rather than the comment:
 
 `add-comment`:
 
-```
+````
 ## 🤖 GitHub Agentic Workflow Automated Triage 🤖
 
 > ⚠️ _This triage was generated automatically by an AI agent and may be incomplete or inaccurate._
 
-- **Duplicate check:** No duplicates found. Compared #612 — same module, different root cause.
+- **Duplicate check:** No duplicates found.
+  - #612 — same module, different root cause.
 - **Issue type:** Set to `Bug` (previously `NONE`).
 - **Labels applied:** None new — the issue already carries `Type: Bug :bug:`.
-- **Already fixed:** PR #6789 stopped `privateEndpoints` from overwriting a custom network interface name. Its computed status is `released`, reason `release_contains_merge_commit`, with `release_tag: avm/res/contoso/widget/0.15.1`.
-- **Closure:** Closing as completed — the fix is published in version 0.15.1, so upgrading resolves this.
+- **Already fixed:** Yes. Upgrade to version 0.15.1.
+  - Fixed by PR #6789, which stopped `privateEndpoints` from overwriting a custom network interface name.
+  - Status `released`, tag `avm/res/contoso/widget/0.15.1`.
+
+  The changed line in `main.bicep`:
+
+  ```bicep
+  name: privateEndpoint.?customNetworkInterfaceName ?? '${last(split(privateEndpoint.subnetResourceId, '/'))}-nic'
+  ```
+- **Closure:** Closing as completed — the fix is published in version 0.15.1.
 
 <details>
 <summary><b>🔎 What this triage looked at</b></summary>
@@ -2458,7 +2503,7 @@ When you are **highly confident** an issue is a confirmed duplicate of another (
 <the rendered module-scope line, the rendered audit block, the rendered screening line, then the sources you opened>
 
 </details>
-```
+````
 
 `close-issue` with `state_reason: completed`:
 
