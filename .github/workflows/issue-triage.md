@@ -143,6 +143,9 @@ steps:
     with:
       ecosystem: bicep
       issue-number: ${{ github.event.inputs.issue_number || github.event.issue.number }}
+      # Explicit so `gh aw trial --logical-repo` rewrites it; the action's own
+      # default resolves to the trial host repository instead.
+      repository: Azure/bicep-registry-modules
 tools:
   bash: true
   cache-memory: true
