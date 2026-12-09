@@ -139,7 +139,7 @@ steps:
   # module scope, duplicate and PR candidate indexes, rendered audit lines, and
   # release status. Keep this pin in step with other Tools refs in this repo.
   - name: Gather issue triage evidence
-    uses: Azure/azure-verified-modules-tools/.github/actions/issue-triage-evidence@688d7c330e3f0f16db0b76862aed7fa893c7a88c
+    uses: Azure/azure-verified-modules-tools/.github/actions/issue-triage-evidence@a97fa8a7ebedac8695605ec51df5a77567079b3c
     # gh-aw starts its DIFC proxy, and routes this step's gh calls through it,
     # only when a custom step sets GH_TOKEN. Keep it here, not only as the
     # action input, so pre-agent reads stay under the github tool's policy.
@@ -151,6 +151,40 @@ steps:
       # Explicit so `gh aw trial --logical-repo` rewrites it; the action's own
       # default resolves to the trial host repository instead.
       repository: Azure/bicep-registry-modules
+# Staged mode only: gh-aw's staged summary lists each safe output but never the
+# comment body, so reviewers had to download the agent artifact to read it.
+# This job prints every staged output, including the full comment, to the run
+# summary. gh-aw rejects post-steps that read agent output, so this is a custom
+# job that the compiler gates on threat detection passing. Remove it in the
+# same change that removes `staged: true`; live runs post the comment instead.
+jobs:
+  staged_preview:
+    needs: [agent, detection]
+    runs-on: ubuntu-latest
+    permissions: {}
+    continue-on-error: true
+    steps:
+      - name: Download agent output artifact
+        continue-on-error: true
+        uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
+        with:
+          pattern: "{agent,agent-output-fallback}"
+          merge-multiple: true
+          path: ${{ runner.temp }}/staged-preview/
+      - name: Show staged triage output in run summary
+        run: |
+          f="$RUNNER_TEMP/staged-preview/agent_output.json"
+          if [ ! -s "$f" ] || ! jq -e '.items | type == "array"' "$f" >/dev/null 2>&1; then
+            echo "No readable agent output; nothing to preview."
+            exit 0
+          fi
+          {
+            echo "## Staged triage output (preview only, not applied)"
+            echo
+            jq -r 'if (.items | length) == 0 then "No safe outputs were produced." else empty end' "$f"
+            jq -r '.items[] | select(.type != "add_comment") | "- **\(.type)**: \(del(.type, .output_id) | tojson)"' "$f"
+            jq -r '.items[] | select(.type == "add_comment") | "\n### Comment\n\n\(.body)"' "$f"
+          } >> "$GITHUB_STEP_SUMMARY" || true
 tools:
   bash: true
   cache-memory: true
