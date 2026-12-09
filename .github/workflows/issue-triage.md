@@ -139,7 +139,7 @@ steps:
   # module scope, duplicate and PR candidate indexes, rendered audit lines, and
   # release status. Keep this pin in step with other Tools refs in this repo.
   - name: Gather issue triage evidence
-    uses: Azure/azure-verified-modules-tools/.github/actions/issue-triage-evidence@c4cb2f5928dde5d7b70f0e0c5eb463ca3efe03fa
+    uses: Azure/azure-verified-modules-tools/.github/actions/issue-triage-evidence@688d7c330e3f0f16db0b76862aed7fa893c7a88c
     # gh-aw starts its DIFC proxy, and routes this step's gh calls through it,
     # only when a custom step sets GH_TOKEN. Keep it here, not only as the
     # action input, so pre-agent reads stay under the github tool's policy.
