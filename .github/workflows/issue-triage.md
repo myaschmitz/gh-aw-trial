@@ -914,9 +914,11 @@ Safe outputs are write-once. A second `add-labels` call does not remove a label 
 1. **Finish Steps 1–5.**
 2. **Write the full comment to `/tmp/gh-aw/agent/triage-comment.md`** with your file-creation tool, or a quoted heredoc (`cat > /tmp/gh-aw/agent/triage-comment.md <<'EOF'`). The file must contain real line breaks, not `\n` escape sequences. Also write every issue number you judged **not related** in Step 2 to `/tmp/gh-aw/agent/not-related.txt`, one number per line, digits only. Include `.must_compare` numbers and any candidate you found yourself. Leave the file empty when there are none. Never write a duplicate match that a closure veto kept open; it is a possible duplicate, not unrelated.
 
+   Also write the issue's actual existing GitHub label names (from the issue's `labels` array, `labels[].name`, one per line; empty if the issue has no labels — never copy `### Issue Type?` from the issue body) to `/tmp/gh-aw/agent/existing-labels.txt`.
+
    Then write your closure decision to `/tmp/gh-aw/agent/planned-close.txt`: `duplicate` or `completed` when you will emit `close-issue` with that `state_reason`, or nothing at all when you will not. Write it on every run. It must be empty when `issue-state.json` shows the issue is not `open`, or when any closure veto applies.
 
-3. **Re-read the comment's Labels applied bullet and verify against the issue's GitHub `labels` array (`labels[].name`).** Confirm that any matching `Type:` label absent from `labels[].name` (never count the form's `### Issue Type?` text) is listed in the bullet and in your `add-labels` call. Emit exactly **one** `add-labels` call whose labels match that bullet, name for name. If the bullet says no labels were added, emit no `add-labels` call. If you change your mind about a label, edit the file and its bullet first; never emit a second `add-labels` call to correct the first.
+3. **Compare `/tmp/gh-aw/agent/existing-labels.txt` against your **Labels applied** bullet before emitting `add-labels`.** Check only the labels in `existing-labels.txt` (never the form's `### Issue Type?` text). If `existing-labels.txt` has no classification `Type:` label (`Type: Bug`, `Type: Feature Request`, `Type: Security Bug`, `Type: Question/Feedback`, `Type: Documentation`, `Type: CI`, `Type: New Module Proposal`, or `Type: Hygiene` — `Type: AVM` does not count), make sure the matching `Type:` label from `repo-labels.json` is in the **Labels applied** bullet first, then emit exactly **one** `add-labels` call whose labels match that bullet, name for name. If the bullet says no labels were added, emit no `add-labels` call. If you change your mind about a label, edit the file and its bullet first; never emit a second `add-labels` call to correct the first.
 4. **Emit `set-issue-type`.**
 5. **Check and post the comment with this one block.** It checks the visible part, everything before the `<details>` line, and posts the comment from the file only when the checks pass. Never post the comment any other way.
 
@@ -935,6 +937,7 @@ Safe outputs are write-once. A second `add-labels` call does not remove a label 
    awk '/^- \*\*/ { p = ($0 ~ /^- \*\*Suggested fix/) } /^[^ -]/ { p = 0 } p' "$v" > "$sf"
    la=/tmp/gh-aw/agent/triage-labels-bullet.md
    awk '/^- \*\*/ { p = ($0 ~ /^- \*\*Labels applied/) } /^[^ -]/ { p = 0 } p' "$v" > "$la"
+   el=/tmp/gh-aw/agent/existing-labels.txt
    fs=/tmp/gh-aw/agent/triage-fix-status.md
    awk '/^- \*\*/ { p = ($0 ~ /^- \*\*Fix status/) } /^[^ -]/ { p = 0 } p' "$v" > "$fs"
    rp=/tmp/gh-aw/agent/triage-related-prs.md
@@ -958,6 +961,13 @@ Safe outputs are write-once. A second `add-labels` call does not remove a label 
      if [ -s "$la" ] && grep -qiE '^- \*\*Labels applied:?\*\*:?[[:space:]]*(none|no (new )?labels)' "$la" &&
        grep -qiE '(`|already (carr|has|have|present|on the issue)|(Type|Needs|Status|Class|Language):)' "$la"; then
        echo "existing labels listed: Labels applied says none were added, so do not name existing labels"
+     fi
+     if [ ! -f "$el" ]; then
+       echo "missing: /tmp/gh-aw/agent/existing-labels.txt (copy labels[].name from the issue, one per line)"
+     elif ! grep -qE '^Type: (Bug|Feature Request|Security Bug|Question/Feedback|Documentation|CI|New Module Proposal|Hygiene)\b' "$el" &&
+       { [ ! -s "$la" ] || grep -qiE '^- \*\*Labels applied:?\*\*:?[[:space:]]*(none|no (new )?labels)' "$la" || ! grep -qE 'Type: (Bug|Feature Request|Security Bug|Question/Feedback|Documentation|CI)\b' "$la"; } &&
+       ! grep -qiE 'data loading error|confidently determined|spam|unintelligible' "$v"; then
+       echo "missing Type label: existing-labels.txt has no classification Type: label (Type: AVM does not count); add the matching Type: label from repo-labels.json"
      fi
      if [ -s "$fs" ] && [ -s "$rp" ]; then
        grep -oE '(#|/pull/)[0-9]+' "$fs" | grep -oE '[0-9]+' | sort -u | while read -r pr; do
@@ -1010,6 +1020,8 @@ Safe outputs are write-once. A second `add-labels` call does not remove a label 
    - A line with "closing", or the duplicate reopen note, on a run with no planned closure: this run closes nothing. Report a duplicate as "Duplicate of #N", report an existing closure in the **Closure** bullet as Step 1 — **Issue Already Closed** describes, and delete the reopen note. Rephrase any other "closing", such as a PR "closing #N" for another issue, with words like "which addressed #N". If you do intend to close, the issue is `open`, and no veto applies, write the reason to `planned-close.txt` instead.
    - `verification claim`: you only read source and issues, so you confirmed nothing. Rewrite the line as "From the source, …" or "The source shows …". To report what someone else did, name them, as in "the reporter reproduced it". To quote someone's words, put them in double quotes.
    - `existing labels listed`: rewrite **Labels applied** as one clean line naming no existing labels, such as `None — existing labels already cover this issue.`
+   - `missing: /tmp/gh-aw/agent/existing-labels.txt`: write the issue's actual GitHub label names (`labels[].name`, one per line; empty if none) to `/tmp/gh-aw/agent/existing-labels.txt` and rerun this block.
+   - `missing Type label`: `existing-labels.txt` shows the issue has no classification `Type:` label (`Type: AVM` does not count). Add the matching `Type:` label from `repo-labels.json` to the **Labels applied** bullet, emit `add-labels` for it if you have not already done so, and rerun this block.
    - `duplicate PR across bullets`: a PR cannot be both a confirmed fix and a partial/related PR. If it is a confirmed fix, remove it from **Related or partial PRs**; if it is partial, likely related, or unconfirmed, keep it in **Related or partial PRs** and delete **Fix status** (and rewrite **Suggested fix** if it pointed to that PR as the fix).
    - `unconfirmed Fix status`: **Fix status** is only for Step 4 confirmed fixes. Delete **Fix status** and list the partial or unconfirmed PR only under **Related or partial PRs**.
    - `missing: Proposed block in Suggested fix`: add a `Proposed:` fenced block with the changed lines, as the **Suggested fix** bullet describes. If a PR already makes the fix, point to it as `PR #N` instead. If no change in this repository is needed, or you cannot tell what the fix is, say so in those words.
