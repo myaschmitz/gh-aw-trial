@@ -977,6 +977,39 @@ Safe outputs are write-once. A second `add-labels` call does not remove a label 
      if [ -s "$fs" ] && prose "$fs" | grep -qiE 'not confirmed|unconfirmed|partial(ly)? (fix|address|resolv)|may not (fix|resolve)|might not (fix|resolve)|do(es)? not (mention|address|confirm|resolve)|likely related'; then
        echo "unconfirmed Fix status: Fix status is only for confirmed fixes; move partial or unconfirmed PRs to Related or partial PRs and omit Fix status"
      fi
+     today_ym=$(date -u +%Y%m)
+     prose "$v" | sed -E 's/"[^"]*"//g; s/“[^”]*”//g' | awk -v today="$today_ym" '
+       BEGIN {
+         split("january february march april may june july august september october november december", m, " ")
+         for (i = 1; i <= 12; i++) mon[m[i]] = sprintf("%02d", i)
+         split("jan feb mar apr may jun jul aug sep oct nov dec", ms, " ")
+         for (i = 1; i <= 12; i++) mon[ms[i]] = sprintf("%02d", i)
+         v = "(reaches|will (reach|end|retire|expire|deprecate|sunset|be deprecated)|upcoming|(ends|retires|expires|deprecates|sunsets) (in|on|around)|runs? until|supported until|scheduled for)"
+         dm = "(january|february|march|april|may|june|july|august|september|october|november|december|jan|feb|mar|apr|jun|jul|aug|sep|oct|nov|dec)[[:space:]]+20[0-9][0-9]"
+         di = "20[0-9][0-9]-(0[1-9]|1[0-2])"
+       }
+       {
+         low = tolower($0)
+         s = low
+         while (match(s, v "[^.,;]*" dm)) {
+           seg = substr(s, RSTART, RLENGTH)
+           if (match(seg, dm)) {
+             split(substr(seg, RSTART, RLENGTH), p, /[[:space:]]+/)
+             if (p[2] mon[p[1]] < today) { print "stale future tense (today is " substr(today,1,4) "-" substr(today,5,2) "): " $0; next }
+           }
+           s = substr(s, RSTART + RLENGTH)
+         }
+         s = low
+         while (match(s, v "[^.,;]*" di)) {
+           seg = substr(s, RSTART, RLENGTH)
+           if (match(seg, di)) {
+             t = substr(seg, RSTART, RLENGTH)
+             if (substr(t,1,4) substr(t,6,2) < today) { print "stale future tense (today is " substr(today,1,4) "-" substr(today,5,2) "): " $0; next }
+           }
+           s = substr(s, RSTART + RLENGTH)
+         }
+       }
+     '
      if [ -s "$sf" ] && ! hasprop &&
        ! prose "$sf" | grep -qiE "$fixok" &&
        { prose "$sf" | grep -qE '^[[:space:]]*[*_]*Current\b' || prose "$sf" | grep -qiE "$fixwords"; }; then
@@ -1024,6 +1057,7 @@ Safe outputs are write-once. A second `add-labels` call does not remove a label 
    - `missing Type label`: `existing-labels.txt` shows the issue has no classification `Type:` label (`Type: AVM` does not count). Add the matching `Type:` label from `repo-labels.json` to the **Labels applied** bullet, emit `add-labels` for it if you have not already done so, and rerun this block.
    - `duplicate PR across bullets`: a PR cannot be both a confirmed fix and a partial/related PR. If it is a confirmed fix, remove it from **Related or partial PRs**; if it is partial, likely related, or unconfirmed, keep it in **Related or partial PRs** and delete **Fix status** (and rewrite **Suggested fix** if it pointed to that PR as the fix).
    - `unconfirmed Fix status`: **Fix status** is only for Step 4 confirmed fixes. Delete **Fix status** and list the partial or unconfirmed PR only under **Related or partial PRs**.
+   - `stale future tense`: the named date is earlier than the current UTC month (`date -u +%Y-%m-%d`). Rewrite the sentence in past tense (for example, "reached end-of-life in April 2026" instead of "reaches end-of-life in April 2026").
    - `missing: Proposed block in Suggested fix`: add a `Proposed:` fenced block with the changed lines, as the **Suggested fix** bullet describes. If a PR already makes the fix, point to it as `PR #N` instead. If no change in this repository is needed, or you cannot tell what the fix is, say so in those words.
    - `too long: a Suggested fix that points to a PR`: cut the bullet to one line, `PR #N` and what it changes. Delete the cause, code blocks, and sub-bullets; the PR state goes in **Fix status**.
    - `missing: what the PR changes`: after `PR #N`, say in plain words what the PR changes, such as "adds an optional `namespaceSkuName` parameter". "Implements this fix" tells the reader nothing.
